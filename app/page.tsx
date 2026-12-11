@@ -3,6 +3,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import type { ChangeEvent, FormEvent } from "react";
+import { supabase } from "./lib/supabase";
 
 const menu = [
   "Dashboard",
@@ -15,7 +16,7 @@ const menu = [
 
 const instruments = [
   "NIFTY 50", "BANKNIFTY", "SENSEX", "RELIANCE", "HDFCBANK",
-  "ICICIBANK", "SBIN", "INFY", "TCS", "OTHER",
+  "ICICIBANK", "SBIN", "INFY", "TCS", "Tata motors", "OTHER",
 ];
 
 const timeframes = ["5m", "15m", "30m", "1H", "4H", "Daily", "Weekly"];
@@ -30,7 +31,7 @@ const researchCategories = [
 ];
 
 type Discussion = {
-  id: number;
+  id: string;
   title: string;
   market: string;
   timeframe: string;
@@ -126,7 +127,7 @@ const JOINED_STORAGE_KEY = "tradercollab_joined_discussions";
 
 const initialDiscussions: Discussion[] = [
   {
-    id: 1,
+    id: "1",
     title: "NIFTY 50 — Breakout or Bull Trap?",
     market: "NIFTY 50",
     timeframe: "15m",
@@ -138,7 +139,7 @@ const initialDiscussions: Discussion[] = [
     people: 8,
   },
   {
-    id: 2,
+    id: "2",
     title: "Bank Nifty — Key support zone analysis",
     market: "BANKNIFTY",
     timeframe: "1H",
@@ -150,7 +151,7 @@ const initialDiscussions: Discussion[] = [
     people: 5,
   },
   {
-    id: 3,
+    id: "3",
     title: "Reliance — Institutional activity",
     market: "RELIANCE",
     timeframe: "Daily",
@@ -234,6 +235,7 @@ function SectionContent({
   onSelectDiscussion,
   onCreate,
   onJoin,
+  onLeave,
   onNavigateToDiscussion,
   onCreateDebate,
   onVote,
@@ -253,11 +255,12 @@ function SectionContent({
   reviews: MarketReview[];
   researchPosts: ResearchPost[];
   communityPosts: CommunityPost[];
-  selectedDiscussionId: number | null;
-  joinedIds: number[];
-  onSelectDiscussion: (id: number | null) => void;
+  selectedDiscussionId: string | null;
+  joinedIds: string[];
+  onSelectDiscussion: (id: string | null) => void;
   onCreate: (item: Discussion) => void;
-  onJoin: (id: number) => void;
+  onJoin: (id: string) => void;
+  onLeave: (id: string) => void;
   onNavigateToDiscussion: () => void;
   onCreateDebate: (item: Debate) => void;
   onVote: (id: number, vote: "Bullish" | "Bearish") => void;
@@ -272,6 +275,69 @@ function SectionContent({
   onDeleteCommunity: (id: number) => void;
 }) {
   const [showForm, setShowForm] = useState(false);
+  useEffect(() => {
+  if (section !== "Chart Discussions" || !selectedDiscussionId) {
+    return;
+  }
+
+  let cancelled = false;
+  let activityId: string | null = null;
+  const startedAt = Date.now();
+
+  async function startTracking() {
+    const {
+      data: { user },
+    } = await supabase.auth.getUser();
+
+    if (!user || cancelled) return;
+    console.log("Logged-in email:", user.email);
+console.log("Logged-in user ID:", user.id);
+    console.log("TraderCollab authenticated user ID:", user.id);
+
+    const { data, error } = await supabase
+      .from("discussion_activity")
+      .insert({
+        discussion_id: selectedDiscussionId,
+        user_id: user.id,
+      })
+      .select("id")
+      .single();
+
+    if (error) {
+      console.error("Activity tracking error:", error.message);
+      return;
+    }
+
+    activityId = data.id;
+
+    if (cancelled) {
+      await saveTime();
+    }
+  }
+
+  async function saveTime() {
+    if (!activityId) return;
+
+    const seconds = Math.max(
+      1,
+      Math.round((Date.now() - startedAt) / 1000)
+    );
+
+    await supabase
+      .from("discussion_activity")
+      .update({ time_spent_seconds: seconds })
+      .eq("id", activityId);
+  }
+
+  startTracking();
+
+  return () => {
+    cancelled = true;
+    saveTime();
+  };
+}, [section, selectedDiscussionId]);
+  const activityIdRef = useRef<string | null>(null);
+  const activityStartedAtRef = useRef<number | null>(null);
 
   const [title, setTitle] = useState("");
   const [market, setMarket] = useState("NIFTY 50");
@@ -333,24 +399,102 @@ const [reviewLesson, setReviewLesson] = useState("");
   const [communityComments, setCommunityComments] =
     useState<Record<number, string>>({});
 
-  const [liveSessionId, setLiveSessionId] = useState<number | null>(null);
+  const [liveSessionId, setLiveSessionId] = useState<string | null>(null);
   const [micOn, setMicOn] = useState(false);
   const [sharingScreen, setSharingScreen] = useState(false);
   const [liveError, setLiveError] = useState("");
-  const [chatMessages, setChatMessages] = useState<ChatMessage[]>([
-    {
-      id: 1,
-      name: "Arun Kumar",
-      message: "What confirmation are you looking for above resistance?",
-      time: "10:30",
-    },
-    {
-      id: 2,
-      name: "Priya S",
-      message: "I am watching volume and the 15-minute candle close.",
-      time: "10:32",
-    },
-  ]);
+  const [liveParticipants, setLiveParticipants] = useState<
+  { userId: string; username: string }[]
+>([]);
+
+const [chatMessages, setChatMessages] = useState<ChatMessage[]>([
+  {
+    id: 1,
+    name: "Arun Kumar",
+    message: "What confirmation are you looking for above resistance?",
+    time: "10:30",
+  },
+  {
+    id: 2,
+    name: "Priya S",
+    message: "I am watching volume and the 15-minute candle close.",
+    time: "10:32",
+  },
+]);
+
+
+useEffect(() => {
+  console.log("TraderCollab liveSessionId:", liveSessionId);
+  if (!liveSessionId) {
+    setLiveParticipants([]);
+    return;
+  }
+
+  let cancelled = false;
+  let channel: ReturnType<typeof supabase.channel> | null = null;
+
+  async function joinPresence() {
+    const {
+      data: { user },
+    } = await supabase.auth.getUser();
+
+    if (!user || cancelled) return;
+
+    const username =
+      typeof user.user_metadata?.username === "string"
+        ? user.user_metadata.username
+        : user.email?.split("@")[0] || "Trader";
+
+    const roomChannel = supabase.channel(
+      `live-room:${liveSessionId}`,
+      {
+        config: {
+          presence: { key: user.id },
+        },
+      }
+    );
+
+    channel = roomChannel;
+
+    roomChannel
+      .on("presence", { event: "sync" }, () => {
+        if (cancelled) return;
+
+        const presence = roomChannel.presenceState<{
+          userId: string;
+          username: string;
+        }>();
+
+        const participants = Object.values(presence).flat();
+
+setLiveParticipants(participants);
+      })
+      .subscribe(async (status) => {
+        console.log("Presence subscription status:", status);
+        if (status === "SUBSCRIBED" && !cancelled) {
+          await roomChannel.track({
+            userId: user.id,
+            username,
+          });
+
+          console.log("Presence state:", roomChannel.presenceState());
+        }
+      });
+  }
+
+  joinPresence();
+
+  return () => {
+    cancelled = true;
+
+    if (channel) {
+      void supabase.removeChannel(channel);
+    }
+
+    setLiveParticipants([]);
+  };
+}, [liveSessionId]);
+
   const [chatInput, setChatInput] = useState("");
 
   const micStreamRef = useRef<MediaStream | null>(null);
@@ -409,7 +553,7 @@ const [reviewLesson, setReviewLesson] = useState("");
     event.preventDefault();
 
     const item: Discussion = {
-      id: Date.now(),
+      id: crypto.randomUUID(),
       title: title.trim(),
       market,
       timeframe,
@@ -435,15 +579,14 @@ const [reviewLesson, setReviewLesson] = useState("");
     setImageError("");
   }
 
-  function joinDiscussion(id: number) {
+  function joinDiscussion(id: string) {
     onJoin(id);
   }
 
-  function openDiscussion(id: number) {
-    onSelectDiscussion(id);
-    joinDiscussion(id);
-    onNavigateToDiscussion();
-  }
+ function openDiscussion(id: string) {
+  onSelectDiscussion(id);
+  onNavigateToDiscussion();
+}
 
   function createDebate(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -827,7 +970,16 @@ const [reviewLesson, setReviewLesson] = useState("");
               </div>
 
               {liveSessionId !== selected.id ? (
-                <button onClick={() => { setLiveError(""); setLiveSessionId(selected.id); }} className="mt-5 rounded-xl bg-gradient-to-r from-cyan-400 to-blue-500 px-6 py-3 font-bold text-[#06101f]">Enter live room</button>
+                <button
+  onClick={() => {
+    setLiveError("");
+    onJoin(selected.id);
+    setLiveSessionId(selected.id);
+  }}
+  className="mt-5 rounded-xl bg-gradient-to-r from-cyan-400 to-blue-500 px-6 py-3 font-bold text-[#06101f]"
+>
+  Enter live room
+</button>
               ) : (
                 <div className="mt-6 grid grid-cols-1 gap-4 xl:grid-cols-[1fr_280px]">
                   <div className="space-y-4">
@@ -840,7 +992,17 @@ const [reviewLesson, setReviewLesson] = useState("");
                     <div className="flex flex-wrap justify-center gap-3 rounded-2xl border border-white/10 bg-[#111d30] p-4">
                       <button onClick={toggleMicrophone} className={`rounded-xl px-5 py-3 text-sm font-semibold ${micOn ? "bg-emerald-500/15 text-emerald-300" : "bg-slate-700 text-white"}`}>{micOn ? "🎙 Microphone on" : "🎤 Microphone off"}</button>
                       <button onClick={sharingScreen ? () => { screenStreamRef.current?.getTracks().forEach((track) => track.stop()); screenStreamRef.current = null; setSharingScreen(false); } : startScreenSharing} className="rounded-xl bg-slate-700 px-5 py-3 text-sm font-semibold text-white">{sharingScreen ? "Stop sharing" : "🖥 Share screen"}</button>
-                      <button onClick={endLiveRoom} className="rounded-xl bg-red-500 px-5 py-3 text-sm font-bold text-white">Leave room</button>
+                      <button
+  onClick={() => {
+    if (liveSessionId) {
+      onLeave(liveSessionId);
+    }
+    endLiveRoom();
+  }}
+  className="rounded-xl bg-red-500 px-5 py-3 text-sm font-bold text-white"
+>
+  Leave room
+</button>
                     </div>
                     {liveError && <p className="rounded-lg bg-red-400/10 p-3 text-sm text-red-300">{liveError}</p>}
                     <div className="rounded-xl border border-amber-400/20 bg-amber-400/5 p-4">
@@ -853,19 +1015,32 @@ const [reviewLesson, setReviewLesson] = useState("");
                     <div className="rounded-2xl border border-white/10 bg-[#111d30] p-4">
                       <h4 className="font-semibold text-white">Participants</h4>
                       <div className="mt-4 space-y-3">
-                        {demoParticipants.map((person, index) => (
-                          <div key={person.name} className="flex items-center gap-3">
-                            <div className={`flex h-10 w-10 items-center justify-center rounded-full ${person.color} text-xs font-bold text-white`}>{person.initials}</div>
-                            <div className="min-w-0 flex-1">
-                              <p className="truncate text-sm font-medium text-slate-200">{person.name}</p>
-                              <p className="text-xs text-slate-500">{person.role}</p>
-                            </div>
-                            <span className={`h-2 w-2 rounded-full ${index === 0 && micOn ? "bg-emerald-400" : "bg-slate-600"}`} />
-                          </div>
-                        ))}
-                      </div>
-                      <p className="mt-4 border-t border-white/10 pt-3 text-xs text-slate-500">Sample participants for layout preview</p>
-                    </div>
+  {liveParticipants.length === 0 ? (
+    <p className="text-sm text-slate-500">
+      Waiting for traders to join...
+    </p>
+  ) : (
+    liveParticipants.map((person, index) => (
+      <div key={`${person.userId}-${person.username}-${index}`} className="flex items-center gap-3">
+        <div className="flex h-10 w-10 items-center justify-center rounded-full bg-cyan-500/20 text-xs font-bold text-cyan-300">
+          {person.username.slice(0, 2).toUpperCase()}
+        </div>
+        <div className="min-w-0 flex-1">
+          <p className="truncate text-sm font-medium text-slate-200">
+            {person.username}
+          </p>
+          <p className="text-xs text-slate-500">In this room</p>
+        </div>
+        <span className="h-2 w-2 rounded-full bg-emerald-400" />
+      </div>
+    ))
+  )}
+</div>
+
+<p className="mt-4 border-t border-white/10 pt-3 text-xs text-slate-500">
+  {liveParticipants.length} traders in this room
+</p>
+</div>
                     <div className="flex min-h-[380px] flex-col rounded-2xl border border-white/10 bg-[#111d30]">
                       <div className="border-b border-white/10 p-4">
                         <h4 className="font-semibold text-white">Discussion chat</h4>
@@ -908,7 +1083,12 @@ const [reviewLesson, setReviewLesson] = useState("");
                 <p className="mt-3 text-xs text-slate-500">{item.people} participants</p>
                 <div className="mt-4 flex flex-wrap gap-3">
                   <button onClick={() => onSelectDiscussion(item.id)} className="rounded-xl border border-white/10 px-4 py-2.5 text-sm text-slate-200">View analysis</button>
-                  <button disabled={joinedIds.includes(item.id)} onClick={() => joinDiscussion(item.id)} className="rounded-xl bg-gradient-to-r from-sky-400 to-blue-500 px-4 py-2.5 text-sm font-bold text-[#06101f] disabled:bg-slate-700 disabled:text-slate-400">{joinedIds.includes(item.id) ? "Joined" : "Join discussion"}</button>
+                  <button
+  onClick={() => openDiscussion(item.id)}
+  className="rounded-xl bg-gradient-to-r from-sky-400 to-blue-500 px-4 py-2.5 text-sm font-bold text-[#06101f]"
+>
+  {joinedIds.includes(item.id) ? "Enter discussion →" : "Join discussion →"}
+</button>
                 </div>
               </div>
             ))}
@@ -1193,18 +1373,30 @@ const [reviewLesson, setReviewLesson] = useState("");
 // MAIN APPLICATION
 export default function Home() {
   const [active, setActive] = useState("Dashboard");
+  const handleLogout = async () => {
+  const { error } = await supabase.auth.signOut();
+
+  if (error) {
+    alert(error.message);
+    return;
+  }
+
+  window.location.href = "/login";
+};
   const [discussions, setDiscussions] = useState<Discussion[]>(initialDiscussions);
+
+  const [selectedDiscussionId, setSelectedDiscussionId] =
+    useState<string | null>(null);
   const [debates, setDebates] = useState<Debate[]>([]);
   const [reviews, setReviews] = useState<MarketReview[]>([]);
   const [researchPosts, setResearchPosts] = useState<ResearchPost[]>([]);
   const [communityPosts, setCommunityPosts] = useState<CommunityPost[]>([]);
-  const [selectedDiscussionId, setSelectedDiscussionId] = useState<number | null>(null);
-  const [joinedIds, setJoinedIds] = useState<number[]>([]);
+  const [joinedIds, setJoinedIds] = useState<string[]>([]);
   const [storageLoaded, setStorageLoaded] = useState(false);
 
   useEffect(() => {
+  async function loadData() {
     try {
-      const savedDiscussions = localStorage.getItem(STORAGE_KEY);
       const savedDebates = localStorage.getItem(DEBATE_STORAGE_KEY);
       const savedReviews = localStorage.getItem(REVIEW_STORAGE_KEY);
       const savedResearch = localStorage.getItem(RESEARCH_STORAGE_KEY);
@@ -1215,32 +1407,62 @@ export default function Home() {
         const parsed = JSON.parse(savedJoinedIds);
         if (Array.isArray(parsed)) setJoinedIds(parsed);
       }
-      if (savedDiscussions) {
-        const parsed = JSON.parse(savedDiscussions);
-        if (Array.isArray(parsed)) setDiscussions(parsed);
-      }
+
       if (savedDebates) {
         const parsed = JSON.parse(savedDebates);
         if (Array.isArray(parsed)) setDebates(parsed);
       }
+
       if (savedReviews) {
         const parsed = JSON.parse(savedReviews);
         if (Array.isArray(parsed)) setReviews(parsed);
       }
+
       if (savedResearch) {
         const parsed = JSON.parse(savedResearch);
         if (Array.isArray(parsed)) setResearchPosts(parsed);
       }
+
       if (savedCommunity) {
         const parsed = JSON.parse(savedCommunity);
         if (Array.isArray(parsed)) setCommunityPosts(parsed);
       }
-    } catch (error) {
-      console.error("Unable to load saved data:", error);
-    }
 
-    setStorageLoaded(true);
-  }, []);
+      const { data, error } = await supabase
+        .from("discussions")
+        .select("*")
+        .order("created_at", { ascending: false });
+
+      if (error) {
+        throw error;
+      }
+
+      const loadedDiscussions: Discussion[] = (data || []).map((row) => ({
+        id: row.id,
+        title: row.title,
+        market: row.instrument,
+        timeframe: row.timeframe ?? "",
+        type: row.direction ?? "Bullish",
+        analysis: row.description ?? "",
+        entry: row.entry ?? "",
+        stopLoss: row.stop_loss ?? "",
+        target: row.target ?? "",
+        chartImage: row.chart_image ?? undefined,
+        people: 1,
+      }));
+
+      setDiscussions(loadedDiscussions);
+
+    } catch (error) {
+      console.error("Unable to load data:", error);
+      alert("Unable to load discussions. Please refresh the page.");
+    } finally {
+      setStorageLoaded(true);
+    }
+  }
+
+  loadData();
+}, []);
 
   useEffect(() => {
     if (!storageLoaded) return;
@@ -1258,11 +1480,39 @@ export default function Home() {
     }
   }, [discussions, debates, reviews, researchPosts, communityPosts, joinedIds, storageLoaded]);
 
-  function addDiscussion(item: Discussion) {
-    setDiscussions((previous) => [item, ...previous]);
+  async function addDiscussion(item: Discussion) {
+  const { data: { user }, error: userError } =
+    await supabase.auth.getUser();
+
+  if (userError || !user) {
+    alert("Please sign in to publish a discussion.");
+    return;
   }
 
-  function joinDiscussion(id: number) {
+  const { error } = await supabase.from("discussions").insert({
+    id: item.id,
+    user_id: user.id,
+    title: item.title,
+    instrument: item.market,
+    description: item.analysis,
+    direction: item.type,
+    timeframe: item.timeframe,
+    entry: item.entry,
+    stop_loss: item.stopLoss,
+    target: item.target,
+    chart_image: item.chartImage ?? null,
+  });
+
+  if (error) {
+    alert("Could not publish discussion: " + error.message);
+    return;
+  }
+
+  setDiscussions((previous) => [item, ...previous]);
+}
+
+  function joinDiscussion(id: string) {
+    
     if (joinedIds.includes(id)) return;
 
     setJoinedIds((previous) => previous.includes(id) ? previous : [...previous, id]);
@@ -1272,6 +1522,19 @@ export default function Home() {
       )
     );
   }
+  function leaveDiscussion(id: string) {
+  setJoinedIds((previous) =>
+    previous.filter((joinedId) => joinedId !== id)
+  );
+
+  setDiscussions((previous) =>
+    previous.map((item) =>
+      item.id === id
+        ? { ...item, people: Math.max(0, item.people - 1) }
+        : item
+    )
+  );
+}
 
   function addDebate(item: Debate) {
     setDebates((previous) => [item, ...previous]);
@@ -1379,6 +1642,12 @@ export default function Home() {
             </button>
           ))}
         </nav>
+                <button
+          onClick={handleLogout}
+          className="mt-6 w-full rounded-xl border border-red-400/20 bg-red-500/10 px-4 py-3 text-left text-sm font-semibold text-red-300 transition hover:bg-red-500/20"
+        >
+          Logout
+        </button>
 
         <div className="mt-12 rounded-2xl border border-sky-400/15 bg-gradient-to-br from-sky-400/10 to-transparent p-4">
           <p className="text-sm font-semibold">Our philosophy</p>
@@ -1405,6 +1674,7 @@ export default function Home() {
           onSelectDiscussion={setSelectedDiscussionId}
           onCreate={addDiscussion}
           onJoin={joinDiscussion}
+          onLeave={leaveDiscussion}
           onNavigateToDiscussion={() => setActive("Chart Discussions")}
           onCreateDebate={addDebate}
           onVote={voteOnDebate}
